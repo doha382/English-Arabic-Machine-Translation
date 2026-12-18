@@ -1,0 +1,20 @@
+
+# Python virtual environment
+.venv/
+venv/
+
+# Large trained model (hosted on Hugging Face)
+model/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Secrets and environment variables
+.env
+
+# IDE settings
+.vscode/
+
+# System files
+.DS_Store
