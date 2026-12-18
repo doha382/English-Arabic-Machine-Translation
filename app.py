@@ -1,7 +1,19 @@
-import html
 
-import requests
+import html
 import streamlit as st
+import torch
+from transformers import MarianTokenizer, MarianMTModel
+
+# ---------- Model ----------
+MODEL_ID = "DohaCk/english-arabic-marianmt"
+
+@st.cache_resource
+def load_model():
+    tokenizer = MarianTokenizer.from_pretrained(MODEL_ID)
+    model = MarianMTModel.from_pretrained(MODEL_ID)
+    model.to("cpu")
+    model.eval()
+    return tokenizer, model
 
 # ---------- Page config ----------
 st.set_page_config(
@@ -17,7 +29,6 @@ st.markdown(
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Noto+Naskh+Arabic:wght@400;600&display=swap');
 
     html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-
     .block-container { padding-top: 2rem; max-width: 820px; }
 
     .hero {
@@ -29,7 +40,7 @@ st.markdown(
         box-shadow: 0 10px 30px rgba(79, 70, 229, 0.25);
     }
     .hero h1 { margin: 0; font-size: 2rem; font-weight: 800; color: white; }
-    .hero p  { margin: .4rem 0 0 0; opacity: .9; font-size: 1rem; }
+    .hero p { margin: .4rem 0 0 0; opacity: .9; font-size: 1rem; }
 
     .result-card {
         background: linear-gradient(180deg, rgba(124,58,237,.08), rgba(79,70,229,.04));
@@ -58,9 +69,7 @@ st.markdown(
         box-shadow: 0 4px 14px rgba(79, 70, 229, .35);
     }
     div.stButton > button:hover { transform: translateY(-1px); }
-
     .stTextArea textarea { border-radius: 14px; font-size: 1.05rem; }
-
     #MainMenu, footer { visibility: hidden; }
     </style>
     """,
@@ -78,13 +87,12 @@ MAX_CHARS = 1000
 # ---------- Sidebar ----------
 with st.sidebar:
     st.header("⚙️ Settings")
-    api_url = st.text_input("API URL", value="http://127.0.0.1:8000/translate")
-    timeout = st.slider("Timeout (seconds)", 10, 180, 120, step=10)
+    st.caption("English → Arabic | MarianMT")
     st.divider()
+
     if st.button("🗑️ Clear history", use_container_width=True):
         st.session_state.history = []
         st.rerun()
-    st.caption("Make sure your translation API is running before translating.")
 
 # ---------- Hero ----------
 st.markdown(
@@ -104,6 +112,7 @@ examples = {
     "🍽️ Restaurant": "Could I see the menu, please?",
     "✈️ Travel": "Where is the nearest train station?",
 }
+
 cols = st.columns(len(examples))
 for col, (label, sample) in zip(cols, examples.items()):
     if col.button(label, use_container_width=True):
@@ -118,6 +127,7 @@ text = st.text_area(
     max_chars=MAX_CHARS,
     label_visibility="collapsed",
 )
+
 st.caption(f"{len(text)} / {MAX_CHARS} characters")
 
 translate_clicked = st.button("✨ Translate", type="primary")
@@ -128,51 +138,59 @@ if translate_clicked:
         st.warning("Please enter some text first.")
     else:
         try:
-            with st.spinner("Translating..."):
-                response = requests.post(
-                    api_url,
-                    json={"text": text},
-                    timeout=timeout,
+            with st.spinner("Loading model and translating..."):
+                tokenizer, model = load_model()
+
+                inputs = tokenizer(
+                    text,
+                    return_tensors="pt",
+                    truncation=True,
+                    max_length=128,
                 )
 
-            if response.ok:
-                translation = response.json()["translation"]
-                st.session_state.history.insert(
-                    0, {"source": text, "translation": translation}
+                with torch.inference_mode():
+                    translated_tokens = model.generate(
+                        **inputs,
+                        max_new_tokens=128,
+                        num_beams=4,
+                    )
+
+                translation = tokenizer.decode(
+                    translated_tokens[0],
+                    skip_special_tokens=True,
                 )
 
-                st.markdown(
-                    f"""
-                    <div class="result-card">
-                        <div class="result-label">Arabic Translation</div>
-                        <div class="arabic">{html.escape(translation)}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+            st.session_state.history.insert(
+                0,
+                {"source": text, "translation": translation},
+            )
 
-                with st.expander("📋 Copy text"):
-                    st.code(translation, language=None)
-            else:
-                st.error(f"Translation failed (status {response.status_code}).")
+            st.markdown(
+                f"""
+                <div class="result-card">
+                    <div class="result-label">Arabic Translation</div>
+                    <div class="arabic">{html.escape(translation)}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
-        except requests.Timeout:
-            st.error("The request timed out. Try a shorter text or a longer timeout.")
-        except requests.ConnectionError:
-            st.error("Could not connect to the API. Is the server running?")
-        except (KeyError, ValueError):
-            st.error("The API returned an unexpected response.")
-        except requests.RequestException as e:
-            st.error(f"Request error: {e}")
+            with st.expander("📋 Copy text"):
+                st.code(translation, language=None)
+
+        except Exception as e:
+            st.error(f"Translation error: {e}")
 
 # ---------- History ----------
 if st.session_state.history:
     st.divider()
     st.subheader("🕘 Recent translations")
+
     for item in st.session_state.history[:5]:
         with st.container(border=True):
             st.caption("English")
             st.write(item["source"])
+
             st.markdown(
                 f'<div class="arabic" style="font-size:1.3rem;">{html.escape(item["translation"])}</div>',
                 unsafe_allow_html=True,
